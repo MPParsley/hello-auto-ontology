@@ -1,0 +1,119 @@
+name: Build ontology and deploy to Pages
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "deterministic (no LLM) or compile (needs the NVIDIA_API_KEY secret)"
+        type: choice
+        options: [deterministic, compile]
+        default: deterministic
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned so the demo keeps building when upstream changes. Bump deliberately.
+  AUTO_ONTOLOGY_REF: 672513177d4b1f77e0ab6c8da2f2a34f6ff07835
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    # Auto Ontology keeps its catalog and ontology in Postgres + pgvector.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: auto_ontology
+          POSTGRES_PASSWORD: auto_ontology
+          POSTGRES_DB: auto_ontology
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U auto_ontology -d auto_ontology"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: auto_ontology
+      POSTGRES_PASSWORD: auto_ontology
+      POSTGRES_DATABASE: auto_ontology
+      MODE: ${{ inputs.mode || 'deterministic' }}
+
+    steps:
+      - name: Checkout demo
+        uses: actions/checkout@v5
+
+      - name: Checkout NVIDIA/auto-ontology
+        uses: actions/checkout@v5
+        with:
+          repository: NVIDIA/auto-ontology
+          ref: ${{ env.AUTO_ONTOLOGY_REF }}
+          path: auto-ontology
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: auto-ontology/uv.lock
+
+      - name: Install Auto Ontology
+        working-directory: auto-ontology
+        run: uv sync --locked
+
+      - name: Migrate the Auto Ontology schema
+        working-directory: auto-ontology
+        run: uv run --no-sync alembic upgrade head
+
+      - name: Build the ontology
+        env:
+          DEFAULT_MODELS_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+        run: |
+          if [ "$MODE" = "compile" ] && [ -z "$DEFAULT_MODELS_API_KEY" ]; then
+            echo "::error::mode=compile needs the NVIDIA_API_KEY repository secret"
+            exit 1
+          fi
+          uv run --project auto-ontology --no-sync \
+            python demo/build_ontology.py --mode "$MODE" --out build
+
+      - name: Render the site
+        run: python3 demo/render_site.py --build build --site site
+
+      - name: Job summary
+        run: |
+          {
+            echo "## Hello Auto Ontology"
+            echo
+            echo '```yaml'
+            head -n 60 build/hello_shop.ossie.yaml
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  deploy:
+    # Only the default branch publishes; other branches and PRs just build.
+    if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

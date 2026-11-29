@@ -1,0 +1,4 @@
+build/
+site/
+auto-ontology/
+__pycache__/
