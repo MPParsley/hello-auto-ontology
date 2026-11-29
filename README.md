@@ -20,17 +20,29 @@ On every push the workflow [`.github/workflows/pages.yml`](.github/workflows/pag
 5. renders a static page with [`demo/render_site.py`](demo/render_site.py) and deploys it to **GitHub Pages**
    (`main` only; other branches and PRs only build).
 
-## Two tabs
+## Three tabs
 
-The page has one tab per way of building the semantic layer, on the same database:
+The page has one tab per way of building the semantic layer, on the same database. Each is a job in
+a build matrix; the site job combines them.
 
 | Tab | What builds the semantic layer | Needs |
 | --- | --- | --- |
-| **Hand-authored** | Terms, attributes, relationships and metrics written in `build_ontology.py` through Auto Ontology's DAL (the approach upstream's own CI fixture takes) | nothing, always built |
-| **LLM-compiled** | Auto Ontology's own semantic compilation with NVIDIA-hosted models | repository secret `NVIDIA_API_KEY` (an `nvapi-...` key from [build.nvidia.com](https://build.nvidia.com)) |
+| **Hand-authored** | Terms, attributes, relationships and metrics written in `build_ontology.py` through Auto Ontology's DAL (the approach upstream's own CI fixture takes) | nothing |
+| **Ollama · open model** | Auto Ontology's own semantic compilation, with open models served by [Ollama](https://ollama.com) on the runner's CPU: `qwen2.5:3b` (chat) and `nomic-embed-text` (embeddings) | nothing |
+| **NVIDIA API** | The same compilation with Auto Ontology's default NVIDIA-hosted Nemotron models | repository secret `NVIDIA_API_KEY` (an `nvapi-...` key from [build.nvidia.com](https://build.nvidia.com)) |
 
-Without the secret, or when the LLM build fails, the second tab explains how to turn it on and the
-hand-authored tab is still published.
+The LLM tabs are best effort: when one is not configured or fails, it shows a note and the rest
+is still published. Change the open models with `OLLAMA_CHAT_MODEL` / `OLLAMA_EMBED_MODEL` at the
+top of the workflow.
+
+How Ollama is wired in, using only Auto Ontology's own configuration:
+
+- `DEFAULT_MODELS_ENDPOINT=http://localhost:11434/v1` points every model role at Ollama's
+  OpenAI-compatible API.
+- The chat model is re-tagged as `openai/qwen2.5:3b`: the `openai/` prefix makes Auto Ontology use
+  its OpenAI client, whose JSON-schema structured output Ollama supports.
+- Auto Ontology's vector store is `vector(2048)` (NVIDIA's embedding width); `--pad-embeddings 2048`
+  zero-pads the 768-dimensional open-model embeddings, which leaves cosine similarity unchanged.
 
 The question-answering agent, web UI and MCP server need a model endpoint and a running server, so they are
 not part of this static demo; see the upstream [Quickstart](https://github.com/NVIDIA/auto-ontology#quickstart).

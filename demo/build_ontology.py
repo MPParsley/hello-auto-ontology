@@ -202,6 +202,45 @@ def seed_semantic_layer() -> None:
                 len(SEMANTIC_FKS), len(SQL_ATTRIBUTES))
 
 
+def pad_embeddings(size: int) -> None:
+    """Zero-pad every embedding to *size* dimensions.
+
+    Auto Ontology's pgvector collections are ``vector(2048)``, the width of
+    NVIDIA's embedding model. Open models served by Ollama are smaller (e.g.
+    768 for nomic-embed-text). Appending zeros leaves dot products and norms,
+    and so cosine similarity, exactly unchanged.
+    """
+    import auto_ontology.utils.embedding as embedding
+
+    original = embedding.embed_texts
+
+    def padded(*args, **kwargs):
+        vectors = original(*args, **kwargs)
+        return [v if v is None or len(v) >= size else v + [0.0] * (size - len(v))
+                for v in vectors]
+
+    embedding.embed_texts = padded
+    try:  # bound by name at import time
+        import auto_ontology.utils.retriever as retriever
+
+        retriever.embed_texts = padded
+    except ImportError:
+        pass
+    logger.info("padding embeddings to %d dimensions", size)
+
+
+def model_info(mode: str) -> dict[str, str]:
+    if mode == "deterministic":
+        return {}
+    from auto_ontology.utils.model_config import resolve
+
+    return {
+        "endpoint": resolve("REASONING", "ENDPOINT"),
+        "chat_model": resolve("REASONING", "MODEL"),
+        "embed_model": resolve("EMBED", "MODEL"),
+    }
+
+
 def compile_with_llm() -> None:
     from auto_ontology.semantic.compile import run_semantic_compilation
 
@@ -286,6 +325,11 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=Path("build"))
     parser.add_argument("--mode", choices=["deterministic", "compile"],
                         default="deterministic")
+    parser.add_argument("--pad-embeddings", type=int, default=0, metavar="DIM",
+                        help="zero-pad embeddings to DIM (2048 for Auto Ontology's "
+                             "store) when the embedding model is smaller")
+    parser.add_argument("--label", default="",
+                        help="free-text description of the models, shown on the site")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -299,6 +343,8 @@ def main() -> None:
     build_sqlite(db_path)
     if args.mode == "deterministic":
         stub_embeddings()
+    elif args.pad_embeddings:
+        pad_embeddings(args.pad_embeddings)
     reset_and_ingest(db_path)
     if args.mode == "deterministic":
         seed_semantic_layer()
@@ -312,6 +358,8 @@ def main() -> None:
     data = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "mode": args.mode,
+        "label": args.label,
+        "models": model_info(args.mode),
         "auto_ontology_version": get_app_version(),
         "document": document,
         "glossary": glossary(),
