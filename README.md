@@ -18,7 +18,7 @@ On every push the workflow [`.github/workflows/pages.yml`](.github/workflows/pag
    - ask Auto Ontology for **join paths** between terms (`find_join_path`),
    - export the model as native YAML and as **Apache Ossie** (semantic model, ontology and mapping);
 5. renders a static page with [`demo/render_site.py`](demo/render_site.py) and deploys it to **GitHub Pages**
-   (default branch only; other branches and PRs only build).
+   (`main` only; other branches and PRs only build).
 
 ## Two modes
 
