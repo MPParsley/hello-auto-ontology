@@ -20,14 +20,17 @@ On every push the workflow [`.github/workflows/pages.yml`](.github/workflows/pag
 5. renders a static page with [`demo/render_site.py`](demo/render_site.py) and deploys it to **GitHub Pages**
    (`main` only; other branches and PRs only build).
 
-## Two modes
+## Two tabs
 
-| Mode | What builds the semantic layer | Needs |
+The page has one tab per way of building the semantic layer, on the same database:
+
+| Tab | What builds the semantic layer | Needs |
 | --- | --- | --- |
-| `deterministic` (default) | Hand-authored terms written through Auto Ontology's DAL, the same approach upstream's CI fixture uses | nothing |
-| `compile` | Auto Ontology's LLM-driven semantic compilation | repository secret `NVIDIA_API_KEY` (an `nvapi-...` key from [build.nvidia.com](https://build.nvidia.com)) |
+| **Hand-authored** | Terms, attributes, relationships and metrics written in `build_ontology.py` through Auto Ontology's DAL (the approach upstream's own CI fixture takes) | nothing, always built |
+| **LLM-compiled** | Auto Ontology's own semantic compilation with NVIDIA-hosted models | repository secret `NVIDIA_API_KEY` (an `nvapi-...` key from [build.nvidia.com](https://build.nvidia.com)) |
 
-Run `compile` via **Actions → Build ontology and deploy to Pages → Run workflow**.
+Without the secret, or when the LLM build fails, the second tab explains how to turn it on and the
+hand-authored tab is still published.
 
 The question-answering agent, web UI and MCP server need a model endpoint and a running server, so they are
 not part of this static demo; see the upstream [Quickstart](https://github.com/NVIDIA/auto-ontology#quickstart).
@@ -46,7 +49,9 @@ git clone https://github.com/NVIDIA/auto-ontology.git
 export POSTGRES_HOST=localhost POSTGRES_PORT=5432 POSTGRES_USER=auto_ontology \
        POSTGRES_PASSWORD=auto_ontology POSTGRES_DATABASE=auto_ontology
 (cd auto-ontology && uv run --no-sync alembic upgrade head)
-uv run --project auto-ontology --no-sync python demo/build_ontology.py --out build
+uv run --project auto-ontology --no-sync python demo/build_ontology.py --out build/deterministic
+# optional, needs DEFAULT_MODELS_API_KEY=nvapi-...:
+# uv run --project auto-ontology --no-sync python demo/build_ontology.py --mode compile --out build/compile
 python3 demo/render_site.py --build build --site site
 ```
 
