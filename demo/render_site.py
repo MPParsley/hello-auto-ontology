@@ -213,7 +213,7 @@ def render_panel(data: dict[str, Any], key: str, prefix: str) -> str:
     stats_html = "".join(f'<div class="stat"><span>{v}</span>{e(k)}</div>'
                          for k, v in stats)
     return PANEL.format(
-        intro=MODE_INTRO[data["mode"]],
+        intro=intro(data),
         version=e(str(data.get("auto_ontology_version", "?"))),
         generated=e(data.get("generated_at", "")),
         stats=stats_html,
@@ -311,7 +311,7 @@ footer {{ margin-top: 56px; color: var(--muted); font-size: .85rem; }}
 <p class="lead">A hello world for <a href="https://github.com/NVIDIA/auto-ontology">NVIDIA Auto Ontology</a>.
 On every push, GitHub Actions starts Postgres + pgvector, creates a tiny <em>Hello Shop</em> SQLite database,
 lets Auto Ontology build an ontology for it, exports it as <a href="https://ossie.apache.org/">Apache Ossie</a>,
-and publishes this page to GitHub Pages. Same database, two ways to build the semantic layer:</p>
+and publishes this page to GitHub Pages. Same database, three ways to build the semantic layer:</p>
 
 <div class="tabs" role="tablist" aria-label="How the ontology was built">{tabs}</div>
 {panels}
@@ -376,30 +376,45 @@ Each query below was run against the source database during the build.</p>
 <ul class="list">{downloads}</ul>
 """
 
-MODE_INTRO = {
-    "deterministic": "Auto Ontology ingested the catalog; the terms, attributes, relationships and "
-                     "metrics were written by hand through its data-access layer. No LLM, no API key.",
-    "compile": "Auto Ontology's semantic compilation generated this layer itself with NVIDIA-hosted "
-               "models: term names, descriptions, relationships and suggested SQL.",
-}
+INTRO_HAND = ("Auto Ontology ingested the catalog; the terms, attributes, relationships and "
+              "metrics were written by hand through its data-access layer. No LLM, no API key.")
+INTRO_LLM = ("Auto Ontology's semantic compilation generated this layer itself: it profiled the "
+             "tables, named the terms, wrote descriptions, linked foreign keys and suggested SQL. "
+             "{models}")
 
-# (key, tab label, build sub-directory)
+# (key, tab label, build sub-directory, how to turn it on when it was not built)
 MODES = (
-    ("hand", "Hand-authored", "deterministic"),
-    ("llm", "LLM-compiled", "compile"),
+    ("hand", "Hand-authored", "deterministic", ""),
+    ("ollama", "Ollama · open model", "ollama",
+     "<p>This tab is built on every run by an open model served by "
+     "<a href=\"https://ollama.com\">Ollama</a> on the GitHub Actions runner (CPU only, no key).</p>"),
+    ("nvidia", "NVIDIA API", "nvidia",
+     "<p>This tab uses NVIDIA-hosted Nemotron models, Auto Ontology's defaults. To turn it on, add a "
+     "repository secret <code>NVIDIA_API_KEY</code> with an <code>nvapi-...</code> key from "
+     "<a href=\"https://build.nvidia.com\">build.nvidia.com</a> "
+     "(<b>Settings → Secrets and variables → Actions</b>) and re-run the workflow.</p>"),
 )
 
 NOT_BUILT = """<div class="card empty">
 <h3>Not built in this run</h3>
-<p>This tab shows the ontology Auto Ontology generates on its own with an LLM
-(<code>python -m auto_ontology.semantic</code>): it profiles every table, names the terms, writes
-descriptions, links foreign keys and suggests SQL attributes.</p>
-<p>To turn it on, add a repository secret <code>NVIDIA_API_KEY</code> with an <code>nvapi-...</code> key
-from <a href="https://build.nvidia.com">build.nvidia.com</a>
-(<b>Settings → Secrets and variables → Actions</b>) and re-run the workflow.</p>
+{how}
 {detail}
 </div>
 """
+
+
+def intro(data: dict[str, Any]) -> str:
+    if data["mode"] == "deterministic":
+        return e(INTRO_HAND)
+    m = data.get("models") or {}
+    parts = []
+    if data.get("label"):
+        parts.append(data["label"])
+    if m.get("chat_model"):
+        parts.append(f"chat model {m['chat_model']}")
+    if m.get("embed_model"):
+        parts.append(f"embedding model {m['embed_model']}")
+    return e(INTRO_LLM.format(models=("Models: " + ", ".join(parts) + ".") if parts else ""))
 
 
 def main() -> None:
@@ -411,7 +426,7 @@ def main() -> None:
     args.site.mkdir(parents=True, exist_ok=True)
 
     tabs, panels = [], []
-    for i, (key, label, subdir) in enumerate(MODES):
+    for i, (key, label, subdir, how) in enumerate(MODES):
         build = args.build / subdir
         data_file = build / "ontology.json"
         if data_file.exists():
@@ -424,7 +439,7 @@ def main() -> None:
             note = build / "NOT_BUILT.txt"
             detail = (f"<p class='meta'>{e(note.read_text().strip())}</p>"
                       if note.exists() else "")
-            body = NOT_BUILT.format(detail=detail)
+            body = NOT_BUILT.format(how=how, detail=detail)
         selected = "true" if i == 0 else "false"
         tabs.append(f'<button role="tab" id="tab-{key}" aria-controls="{key}" '
                     f'aria-selected="{selected}" tabindex="{0 if i == 0 else -1}">'

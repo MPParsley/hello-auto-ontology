@@ -15,13 +15,28 @@ concurrency:
 env:
   # Pinned so the demo keeps building when upstream changes. Bump deliberately.
   AUTO_ONTOLOGY_REF: 672513177d4b1f77e0ab6c8da2f2a34f6ff07835
+  # Open models for the Ollama tab. The chat model is re-tagged under an
+  # `openai/` name: that prefix is what makes Auto Ontology use its
+  # OpenAI-compatible client (structured output via JSON schema), which is the
+  # API Ollama serves.
+  OLLAMA_CHAT_MODEL: qwen2.5:3b
+  OLLAMA_EMBED_MODEL: nomic-embed-text
 
 jobs:
-  build:
+  # One ontology per way of building the semantic layer; each becomes a tab.
+  ontology:
+    name: ontology (${{ matrix.mode }})
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # The LLM tabs are best effort: a failure there must not fail the run.
+    continue-on-error: ${{ matrix.mode != 'deterministic' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [deterministic, ollama, nvidia]
 
-    # Auto Ontology keeps its catalog and ontology in Postgres + pgvector.
     services:
+      # Auto Ontology keeps its catalog and ontology in Postgres + pgvector.
       postgres:
         image: pgvector/pgvector:pg17
         env:
@@ -40,6 +55,7 @@ jobs:
       POSTGRES_USER: auto_ontology
       POSTGRES_PASSWORD: auto_ontology
       POSTGRES_DATABASE: auto_ontology
+      OUT: build/${{ matrix.mode }}
 
     steps:
       - name: Checkout demo
@@ -66,43 +82,118 @@ jobs:
         working-directory: auto-ontology
         run: uv run --no-sync alembic upgrade head
 
-      - name: Build the hand-authored ontology (no LLM)
+      - run: mkdir -p "$OUT"
+
+      # --- Hand-authored: no LLM -------------------------------------------
+      - name: Build the hand-authored ontology
+        if: matrix.mode == 'deterministic'
         run: |
           uv run --project auto-ontology --no-sync \
-            python demo/build_ontology.py --mode deterministic --out build/deterministic
+            python demo/build_ontology.py --mode deterministic --out "$OUT"
 
-      # Second tab. Runs only when the NVIDIA_API_KEY secret is set; a failure
-      # here leaves a note on the tab instead of blocking the deploy.
-      - name: Build the LLM-compiled ontology
+      # --- Ollama: open models on the runner's CPU ----------------------------
+      - name: Cache Ollama models
+        if: matrix.mode == 'ollama'
+        uses: actions/cache@v4
+        with:
+          path: ~/.ollama/models
+          key: ollama-${{ env.OLLAMA_CHAT_MODEL }}-${{ env.OLLAMA_EMBED_MODEL }}
+
+      - name: Start Ollama and pull the models
+        if: matrix.mode == 'ollama'
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          # The installer's systemd service runs as another user; run our own
+          # so the models land in the cached ~/.ollama.
+          sudo systemctl stop ollama 2>/dev/null || true
+          OLLAMA_CONTEXT_LENGTH=8192 nohup ollama serve > ollama.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://localhost:11434/api/version && break; sleep 1; done
+          ollama pull "$OLLAMA_CHAT_MODEL"
+          ollama pull "$OLLAMA_EMBED_MODEL"
+          ollama cp "$OLLAMA_CHAT_MODEL" "openai/$OLLAMA_CHAT_MODEL"
+          ollama list
+
+      - name: Build the ontology with Ollama
+        if: matrix.mode == 'ollama'
+        env:
+          DEFAULT_MODELS_ENDPOINT: http://localhost:11434/v1
+          DEFAULT_MODELS_API_KEY: ollama
+          DEFAULT_MODELS_MODEL: openai/${{ env.OLLAMA_CHAT_MODEL }}
+          EMBED_ENDPOINT: http://localhost:11434/v1
+          EMBED_API_KEY: ollama
+          EMBED_MODEL: ${{ env.OLLAMA_EMBED_MODEL }}
+          # A CPU runner is slow; give each call room and keep one in flight.
+          LLM_INVOKE_TIMEOUT_S: "900"
+          SEMANTIC_LLM_MAX_INFLIGHT: "1"
+        run: |
+          uv run --project auto-ontology --no-sync \
+            python demo/build_ontology.py --mode compile --pad-embeddings 2048 \
+              --label "served by Ollama on the GitHub Actions runner (CPU)" --out "$OUT"
+
+      # --- NVIDIA API: only with the secret -------------------------------
+      - name: Build the ontology with the NVIDIA API
+        if: matrix.mode == 'nvidia'
         env:
           DEFAULT_MODELS_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
         run: |
-          mkdir -p build/compile
           if [ -z "$DEFAULT_MODELS_API_KEY" ]; then
-            echo "No NVIDIA_API_KEY secret configured, so this run skipped the LLM build." \
-              > build/compile/NOT_BUILT.txt
-            echo "::notice::NVIDIA_API_KEY secret not set; skipping the LLM-compiled tab"
+            echo "No NVIDIA_API_KEY secret configured, so this run skipped this tab." > "$OUT/NOT_BUILT.txt"
+            echo "::notice::NVIDIA_API_KEY secret not set; skipping the NVIDIA tab"
             exit 0
           fi
-          if ! uv run --project auto-ontology --no-sync \
-               python demo/build_ontology.py --mode compile --out build/compile; then
-            rm -f build/compile/ontology.json
-            echo "The LLM compilation failed in run #${GITHUB_RUN_NUMBER}; see the workflow log." \
-              > build/compile/NOT_BUILT.txt
-            echo "::warning::LLM compilation failed; publishing the hand-authored tab only"
-          fi
+          uv run --project auto-ontology --no-sync \
+            python demo/build_ontology.py --mode compile \
+              --label "NVIDIA API catalog (build.nvidia.com)" --out "$OUT"
+
+      # An LLM tab that failed leaves a note instead of blocking the deploy.
+      - name: Note a failed build
+        if: failure() && matrix.mode != 'deterministic'
+        run: |
+          rm -f "$OUT/ontology.json"
+          echo "The build failed in run #${GITHUB_RUN_NUMBER}; see the workflow log." > "$OUT/NOT_BUILT.txt"
+
+      - name: Show the Ollama log
+        if: always() && matrix.mode == 'ollama'
+        run: tail -n 100 ollama.log || true
+
+      - name: Upload the ontology
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ontology-${{ matrix.mode }}
+          path: build/${{ matrix.mode }}
+          if-no-files-found: ignore
+
+  site:
+    needs: ontology
+    # Publish whatever was built; the hand-authored tab must have succeeded.
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout demo
+        uses: actions/checkout@v5
+
+      - name: Download the ontologies
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ontology-*
+          path: downloaded
 
       - name: Render the site
-        run: python3 demo/render_site.py --build build --site site
+        run: |
+          mkdir -p build
+          for d in downloaded/ontology-*; do mv "$d" "build/${d#downloaded/ontology-}"; done
+          test -f build/deterministic/ontology.json
+          python3 demo/render_site.py --build build --site site
 
       - name: Job summary
         run: |
           {
             echo "## Hello Auto Ontology"
-            echo
-            echo '```yaml'
-            head -n 60 build/deterministic/hello_shop.ossie.yaml
-            echo '```'
+            for m in deterministic ollama nvidia; do
+              if [ -f "build/$m/ontology.json" ]; then echo "- $m: built"
+              else echo "- $m: not built ($(cat build/$m/NOT_BUILT.txt 2>/dev/null))"; fi
+            done
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Pages artifact
@@ -112,8 +203,8 @@ jobs:
 
   deploy:
     # Only main publishes; other branches and PRs just build.
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: build
+    if: always() && needs.site.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: site
     runs-on: ubuntu-latest
     permissions:
       pages: write
