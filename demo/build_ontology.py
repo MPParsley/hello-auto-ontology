@@ -26,7 +26,7 @@ import json
 import logging
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -140,6 +140,18 @@ def stub_embeddings() -> None:
     sa_service._reembed_sql_attribute = lambda *a, **k: None
 
 
+def query_history() -> "pd.DataFrame":
+    """The analyst queries in query_history.sql, shaped like a connector's log."""
+    import pandas as pd
+
+    text = "\n".join(line for line in (HERE / "query_history.sql").read_text().splitlines()
+                     if not line.lstrip().startswith("--"))
+    queries = [q.strip() for q in text.split(";") if q.strip()]
+    now = datetime.now(timezone.utc)
+    return pd.DataFrame({"end_time": [now - timedelta(minutes=i) for i in range(len(queries))],
+                         "query_text": queries})
+
+
 def reset_and_ingest(db_path: Path) -> None:
     from auto_ontology.catalog import ingest_catalog
     from auto_ontology.connectors.registry import create_connector
@@ -147,6 +159,10 @@ def reset_and_ingest(db_path: Path) -> None:
 
     delete_all_data(None)
     connector = create_connector(f"sqlite:///{db_path}")
+    # SQLite has no query log; hand Auto Ontology the demo's analyst queries.
+    history = query_history()
+    connector.get_queries = lambda hours=24: history
+    logger.info("query history: %d queries", len(history))
     try:
         logger.info("ingesting catalog of %s (%s)", connector.database_name,
                     connector.dialect)

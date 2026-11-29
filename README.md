@@ -35,6 +35,11 @@ The LLM tabs are best effort: when one is not configured or fails, it shows a no
 is still published. Change the open models with `OLLAMA_CHAT_MODEL` / `OLLAMA_EMBED_MODEL` at the
 top of the workflow.
 
+SQLite keeps no query log, so the demo hands Auto Ontology the analyst queries in
+[`demo/query_history.sql`](demo/query_history.sql) as the connector's query history. Compilation mines
+that history for SQL attributes (metrics) such as revenue and average order value. Each run also writes a
+digest of every tab (terms, descriptions, synonyms, metrics) to the GitHub Actions job summary.
+
 How Ollama is wired in, using only Auto Ontology's own configuration:
 
 - `DEFAULT_MODELS_ENDPOINT=http://localhost:11434/v1` points every model role at Ollama's

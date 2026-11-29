@@ -221,7 +221,7 @@ def render_panel(data: dict[str, Any], key: str, prefix: str) -> str:
         cards="".join(cards),
         relations=relations or "<li>none</li>",
         paths="".join(paths) or "<li>none</li>",
-        metrics="".join(metrics),
+        metrics="".join(metrics) or "<p class='meta'>None in this ontology.</p>",
         downloads=downloads,
     )
 
@@ -417,12 +417,38 @@ def intro(data: dict[str, Any]) -> str:
     return e(INTRO_LLM.format(models=("Models: " + ", ".join(parts) + ".") if parts else ""))
 
 
+def summary_markdown(label: str, data: dict[str, Any] | None, note: str = "") -> str:
+    """A short Markdown digest of one tab, for the GitHub Actions job summary."""
+    if data is None:
+        return f"### {label}\n\nNot built. {note}\n"
+    doc = data["document"]
+    terms = doc["semantic_layer"]["terms"]
+    syn = {g["name"]: ", ".join(g.get("synonyms") or []) for g in data.get("glossary", [])}
+    lines = [f"### {label}", "", html.unescape(intro(data)), "",
+             "| Term | Description | Synonyms | Attributes |", "| --- | --- | --- | --- |"]
+    for t in terms:
+        attrs = ", ".join(a["name"] for a in t.get("columns_attributes") or [])
+        cell = lambda v: str(v or "").replace("|", "\\|").replace("\n", " ")
+        lines.append(f"| {cell(t['name'])} | {cell(t.get('description'))} | "
+                     f"{cell(syn.get(t['name']))} | {cell(attrs)} |")
+    results = data.get("sql_results", [])
+    lines += ["", f"**Relationships:** {len(doc['semantic_layer'].get('semantic_fks') or [])} · "
+              f"**SQL attributes:** {len(results)}"]
+    for r in results:
+        lines.append(f"- `{r['name']}`: {r.get('description') or ''}"
+                     + (f" (error: {r['error']})" if r.get("error") else ""))
+    return "\n".join(lines) + "\n"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, default=Path("build"),
                         help="holds one sub-directory per mode: deterministic/, compile/")
     parser.add_argument("--site", type=Path, default=Path("site"))
+    parser.add_argument("--summary", type=Path,
+                        help="also append a Markdown digest of every tab to this file")
     args = parser.parse_args()
+    digest = ["## Hello Auto Ontology", ""]
     args.site.mkdir(parents=True, exist_ok=True)
 
     tabs, panels = [], []
@@ -430,7 +456,9 @@ def main() -> None:
         build = args.build / subdir
         data_file = build / "ontology.json"
         if data_file.exists():
-            body = render_panel(json.loads(data_file.read_text()), key, f"{subdir}/")
+            data = json.loads(data_file.read_text())
+            digest.append(summary_markdown(label, data))
+            body = render_panel(data, key, f"{subdir}/")
             (args.site / subdir).mkdir(exist_ok=True)
             for name, _ in DOWNLOADS:
                 if (build / name).exists():
@@ -440,6 +468,8 @@ def main() -> None:
             detail = (f"<p class='meta'>{e(note.read_text().strip())}</p>"
                       if note.exists() else "")
             body = NOT_BUILT.format(how=how, detail=detail)
+            digest.append(summary_markdown(
+                label, None, note.read_text().strip() if note.exists() else ""))
         selected = "true" if i == 0 else "false"
         tabs.append(f'<button role="tab" id="tab-{key}" aria-controls="{key}" '
                     f'aria-selected="{selected}" tabindex="{0 if i == 0 else -1}">'
@@ -450,6 +480,9 @@ def main() -> None:
     page = TEMPLATE.format(tabs="".join(tabs), panels="\n".join(panels))
     (args.site / "index.html").write_text(page)
     (args.site / ".nojekyll").write_text("")
+    if args.summary:
+        with args.summary.open("a") as fh:
+            fh.write("\n".join(digest))
     print(f"site written to {args.site.resolve()}")
 
 

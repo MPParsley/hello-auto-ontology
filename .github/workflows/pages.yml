@@ -184,17 +184,7 @@ jobs:
           mkdir -p build
           for d in downloaded/ontology-*; do mv "$d" "build/${d#downloaded/ontology-}"; done
           test -f build/deterministic/ontology.json
-          python3 demo/render_site.py --build build --site site
-
-      - name: Job summary
-        run: |
-          {
-            echo "## Hello Auto Ontology"
-            for m in deterministic ollama nvidia; do
-              if [ -f "build/$m/ontology.json" ]; then echo "- $m: built"
-              else echo "- $m: not built ($(cat build/$m/NOT_BUILT.txt 2>/dev/null))"; fi
-            done
-          } >> "$GITHUB_STEP_SUMMARY"
+          python3 demo/render_site.py --build build --site site --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v4
