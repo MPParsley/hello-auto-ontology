@@ -257,6 +257,57 @@ def model_info(mode: str) -> dict[str, str]:
     }
 
 
+def ask_agent(questions_file: Path, budget_s: float) -> list[dict[str, Any]]:
+    """Ask Auto Ontology's question-answering agent each demo question.
+
+    The same ReAct loop the Chat UI and the MCP ``ask_question`` tool use
+    (retrieve -> run_sql -> submit), called in-process against the ontology
+    this run just compiled.
+    """
+    import time
+
+    from auto_ontology.connectors import get_connectors
+    from auto_ontology.retrieval.text_to_sql.main import stream_agent_response
+
+    connectors = get_connectors()
+    started = time.monotonic()
+    answers = []
+    for item in json.loads(questions_file.read_text()):
+        entry: dict[str, Any] = {"question": item["question"],
+                                 "expected": item.get("expected", ""), "steps": []}
+        if time.monotonic() - started > budget_s:
+            entry["error"] = "skipped: the run's time budget for the agent was used up"
+            answers.append(entry)
+            continue
+        logger.info("asking the agent: %s", item["question"])
+        t0 = time.monotonic()
+        try:
+            for event in stream_agent_response({"question": item["question"],
+                                                "connectors": connectors}):
+                if event["type"] == "step" and event.get("thought"):
+                    entry["steps"].append(str(event["thought"]))
+                elif event["type"] == "sql":
+                    entry["sql"] = event["sql"]
+                elif event["type"] == "result":
+                    answer = event["answer"] or {}
+                    entry["answer"] = str(answer.get("response") or "")
+                    entry["sql"] = answer.get("sql_code") or entry.get("sql", "")
+                    entry["columns"] = list(answer.get("sql_columns") or [])
+                    rows = answer.get("sql_response_from_db")
+                    entry["rows"] = json.loads(json.dumps(rows, default=str))[:20] \
+                        if isinstance(rows, list) else rows
+                elif event["type"] == "error":
+                    entry["error"] = str(event.get("message"))
+        except Exception as exc:  # one bad question must not lose the others
+            logger.exception("agent failed")
+            entry["error"] = f"{type(exc).__name__}: {exc}"
+        entry["seconds"] = round(time.monotonic() - t0, 1)
+        logger.info("agent answered in %.1fs: %s", entry["seconds"],
+                    (entry.get("answer") or entry.get("error") or "")[:200])
+        answers.append(entry)
+    return answers
+
+
 def compile_with_llm() -> None:
     from auto_ontology.semantic.compile import run_semantic_compilation
 
@@ -344,6 +395,10 @@ def main() -> None:
     parser.add_argument("--pad-embeddings", type=int, default=0, metavar="DIM",
                         help="zero-pad embeddings to DIM (2048 for Auto Ontology's "
                              "store) when the embedding model is smaller")
+    parser.add_argument("--ask", type=Path, metavar="QUESTIONS_JSON",
+                        help="after compiling, ask Auto Ontology's agent these questions")
+    parser.add_argument("--ask-budget", type=float, default=1500, metavar="SECONDS",
+                        help="stop asking new questions after this long")
     parser.add_argument("--label", default="",
                         help="free-text description of the models, shown on the site")
     args = parser.parse_args()
@@ -371,6 +426,13 @@ def main() -> None:
 
     from auto_ontology.version import get_app_version
 
+    agent = []
+    if args.ask:
+        if args.mode == "deterministic":
+            logger.warning("--ask needs an LLM and embeddings; ignored in deterministic mode")
+        else:
+            agent = ask_agent(args.ask.resolve(), args.ask_budget)
+
     data = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "mode": args.mode,
@@ -381,6 +443,7 @@ def main() -> None:
         "glossary": glossary(),
         "join_paths": join_paths(),
         "sql_results": run_sql_attributes(db_path, document),
+        "agent": agent,
     }
     (out / "ontology.json").write_text(json.dumps(data, indent=2, default=str))
     logger.info("wrote %s", out / "ontology.json")

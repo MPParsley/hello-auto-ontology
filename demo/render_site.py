@@ -302,6 +302,11 @@ th {{ color: var(--muted); font-weight: 600; }}
 .tabs button[aria-selected="true"] {{ color: var(--accent); border-bottom-color: var(--accent); }}
 .tabs button:focus-visible {{ outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 4px; }}
 .empty {{ max-width: 70ch; }}
+.stack {{ display: grid; gap: 14px; }}
+.answer {{ border-top: 1px solid var(--border); margin-top: 12px; padding-top: 10px; }}
+.answer h4 {{ margin: 0 0 4px; font-size: .95rem; color: var(--accent); }}
+details {{ margin-top: 8px; color: var(--muted); font-size: .88rem; }}
+summary {{ cursor: pointer; }}
 footer {{ margin-top: 56px; color: var(--muted); font-size: .85rem; }}
 </style>
 </head>
@@ -311,7 +316,7 @@ footer {{ margin-top: 56px; color: var(--muted); font-size: .85rem; }}
 <p class="lead">A hello world for <a href="https://github.com/NVIDIA/auto-ontology">NVIDIA Auto Ontology</a>.
 On every push, GitHub Actions starts Postgres + pgvector, creates a tiny <em>Hello Shop</em> SQLite database,
 lets Auto Ontology build an ontology for it, exports it as <a href="https://ossie.apache.org/">Apache Ossie</a>,
-and publishes this page to GitHub Pages. Same database, three ways to build the semantic layer:</p>
+and publishes this page to GitHub Pages. Same database, three ways to build the semantic layer, and an agent that answers questions with it:</p>
 
 <div class="tabs" role="tablist" aria-label="How the ontology was built">{tabs}</div>
 {panels}
@@ -440,6 +445,51 @@ def summary_markdown(label: str, data: dict[str, Any] | None, note: str = "") ->
     return "\n".join(lines) + "\n"
 
 
+AGENT_INTRO = """<p class="lead">Auto Ontology's question-answering agent — the loop behind Chat and the MCP
+<code>ask_question</code> tool — answering the same questions with each LLM-built ontology. It searches
+the ontology (<code>retrieve</code>), tries queries (<code>run_sql</code>) and submits SQL plus an answer
+(<code>submit</code>). The last question has no answer in this data: a trustworthy agent says so instead of
+inventing a number.</p>"""
+
+AGENT_NOT_BUILT = """<div class="card empty"><h3>No agent answers in this run</h3>
+<p>The agent runs inside the LLM tabs' jobs (Ollama, NVIDIA API). It needs a compiled ontology with
+embeddings, so the hand-authored tab can't serve it. See those tabs for why they weren't built.</p></div>"""
+
+
+def render_agent(runs: list[tuple[str, dict[str, Any]]]) -> str:
+    """One card per question, with each model's answer next to the expected one."""
+    runs = [(label, data) for label, data in runs if data.get("agent")]
+    if not runs:
+        return AGENT_NOT_BUILT
+    questions = [a["question"] for a in runs[0][1]["agent"]]
+    cards = []
+    for i, question in enumerate(questions):
+        expected = runs[0][1]["agent"][i].get("expected", "")
+        answers = []
+        for label, data in runs:
+            a = data["agent"][i] if i < len(data["agent"]) else {}
+            if a.get("error") and not a.get("answer"):
+                body = f'<p class="error">{e(a["error"])}</p>'
+            else:
+                body = f"<p>{e(a.get('answer') or '')}</p>"
+                if a.get("sql"):
+                    body += f'<pre><code>{e(a["sql"])}</code></pre>'
+                rows = a.get("rows")
+                if isinstance(rows, list) and rows and isinstance(rows[0], list):
+                    body += table_html(a.get("columns") or [""] * len(rows[0]), rows)
+                elif isinstance(rows, list) and rows and isinstance(rows[0], dict):
+                    cols = list(rows[0])
+                    body += table_html(cols, [[r.get(c) for c in cols] for r in rows])
+            if a.get("steps"):
+                steps = "".join(f"<li>{e(t)}</li>" for t in a["steps"])
+                body += f"<details><summary>{len(a['steps'])} agent steps</summary><ol>{steps}</ol></details>"
+            secs = f' <span class="pill">{a["seconds"]}s</span>' if a.get("seconds") is not None else ""
+            answers.append(f'<div class="answer"><h4>{e(label)}{secs}</h4>{body}</div>')
+        cards.append(f'<article class="card"><h3>{e(question)}</h3>'
+                     f'<p class="meta">Expected: {e(expected)}</p>{"".join(answers)}</article>')
+    return AGENT_INTRO + '<div class="stack">' + "".join(cards) + "</div>"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, default=Path("build"),
@@ -452,11 +502,14 @@ def main() -> None:
     args.site.mkdir(parents=True, exist_ok=True)
 
     tabs, panels = [], []
+    llm_runs: list[tuple[str, dict[str, Any]]] = []
     for i, (key, label, subdir, how) in enumerate(MODES):
         build = args.build / subdir
         data_file = build / "ontology.json"
         if data_file.exists():
             data = json.loads(data_file.read_text())
+            if data["mode"] != "deterministic":
+                llm_runs.append((label, data))
             digest.append(summary_markdown(label, data))
             body = render_panel(data, key, f"{subdir}/")
             (args.site / subdir).mkdir(exist_ok=True)
@@ -476,6 +529,18 @@ def main() -> None:
                     f"{e(label)}</button>")
         panels.append(f'<section role="tabpanel" id="{key}" aria-labelledby="tab-{key}"'
                       f'{"" if i == 0 else " hidden"}>{body}</section>')
+
+    tabs.append('<button role="tab" id="tab-agent" aria-controls="agent" '
+                'aria-selected="false" tabindex="-1">Agent</button>')
+    panels.append('<section role="tabpanel" id="agent" aria-labelledby="tab-agent" hidden>'
+                  f"{render_agent(llm_runs)}</section>")
+    for label, data in llm_runs:
+        if data.get("agent"):
+            digest.append(f"### Agent ({label})\n")
+            for a in data["agent"]:
+                got = (a.get("answer") or a.get("error") or "").replace("\n", " ")[:300]
+                digest.append(f"- **{a['question']}** → {got} _(expected: {a.get('expected', '')})_")
+            digest.append("")
 
     page = TEMPLATE.format(tabs="".join(tabs), panels="\n".join(panels))
     (args.site / "index.html").write_text(page)

@@ -40,6 +40,14 @@ SQLite keeps no query log, so the demo hands Auto Ontology the analyst queries i
 that history for SQL attributes (metrics) such as revenue and average order value. Each run also writes a
 digest of every tab (terms, descriptions, synonyms, metrics) to the GitHub Actions job summary.
 
+### Agent tab
+
+The Ollama and NVIDIA jobs then ask Auto Ontology's question-answering agent (the ReAct loop behind
+Chat and the MCP `ask_question` tool: `retrieve` → `run_sql` → `submit`) the questions in
+[`demo/questions.json`](demo/questions.json), against the ontology that job just compiled. The
+**Agent** tab shows each model's answer, SQL, result rows and steps next to the expected answer. The
+last question (advertising spend) has no answer in this data; a trustworthy agent says so.
+
 How Ollama is wired in, using only Auto Ontology's own configuration:
 
 - `DEFAULT_MODELS_ENDPOINT=http://localhost:11434/v1` points every model role at Ollama's

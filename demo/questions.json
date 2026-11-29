@@ -1,0 +1,12 @@
+[
+  {"question": "What was the total revenue from shipped orders?",
+   "expected": "282.65 (sum of quantity × unit price over shipped orders)"},
+  {"question": "Which customer country brought in the most revenue from shipped orders?",
+   "expected": "United States, 122.98"},
+  {"question": "What is the best selling product by units sold on shipped orders?",
+   "expected": "Hello World Mug, 6 units"},
+  {"question": "How many orders were cancelled?",
+   "expected": "1"},
+  {"question": "What was our advertising spend in March 2026?",
+   "expected": "Not answerable: the Hello Shop has no advertising data. A good agent says so."}
+]

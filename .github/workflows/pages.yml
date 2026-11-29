@@ -125,9 +125,12 @@ jobs:
           # A CPU runner is slow; give each call room and keep one in flight.
           LLM_INVOKE_TIMEOUT_S: "900"
           SEMANTIC_LLM_MAX_INFLIGHT: "1"
+          # Fewer agent tool calls per question keeps a CPU run within budget.
+          TEXT_TO_SQL_REACT_MAX_TOOL_CALLS: "12"
         run: |
           uv run --project auto-ontology --no-sync \
             python demo/build_ontology.py --mode compile --pad-embeddings 2048 \
+              --ask demo/questions.json --ask-budget 1500 \
               --label "served by Ollama on the GitHub Actions runner (CPU)" --out "$OUT"
 
       # --- NVIDIA API: only with the secret -------------------------------
@@ -142,7 +145,7 @@ jobs:
             exit 0
           fi
           uv run --project auto-ontology --no-sync \
-            python demo/build_ontology.py --mode compile \
+            python demo/build_ontology.py --mode compile --ask demo/questions.json \
               --label "NVIDIA API catalog (build.nvidia.com)" --out "$OUT"
 
       # An LLM tab that failed leaves a note instead of blocking the deploy.
