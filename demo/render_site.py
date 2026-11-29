@@ -58,7 +58,7 @@ def term_relationships(document, column_table, attr_term, table_term, columns):
     return edges
 
 
-def graph_svg(terms, tables, table_term, edges) -> str:
+def graph_svg(terms, tables, table_term, edges, key: str = "g") -> str:
     """A small SVG: terms on a circle, their tables just outside it."""
     width, height = 760, 460
     cx, cy, r_term, r_table = width / 2, height / 2, 130, 205
@@ -75,7 +75,7 @@ def graph_svg(terms, tables, table_term, edges) -> str:
 
     parts = [f'<svg viewBox="0 0 {width} {height}" role="img" '
              'aria-label="Ontology graph of the Hello Shop" class="graph">',
-             '<defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" '
+             f'<defs><marker id="arrow-{key}" viewBox="0 0 10 10" refX="10" refY="5" '
              'markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
              '<path d="M0,0 L10,5 L0,10 z" class="arrowhead"/></marker></defs>']
     # term -> table "represents" links
@@ -86,6 +86,8 @@ def graph_svg(terms, tables, table_term, edges) -> str:
                          f'y2="{y2:.0f}" class="represents"/>')
     # term -> term relationships
     for src, dst, via in edges:
+        if src not in pos or dst not in pos or src == dst:
+            continue
         (x1, y1), (x2, y2) = pos[src], pos[dst]
         dx, dy = x2 - x1, y2 - y1
         dist = math.hypot(dx, dy) or 1
@@ -95,7 +97,7 @@ def graph_svg(terms, tables, table_term, edges) -> str:
         mx, my = (sx + ex) / 2 - dy / dist * 18, (sy + ey) / 2 + dx / dist * 18
         parts.append(f'<path d="M{sx:.0f},{sy:.0f} Q{mx:.0f},{my:.0f} '
                      f'{ex:.0f},{ey:.0f}" class="relation" '
-                     'marker-end="url(#arrow)"/>')
+                     f'marker-end="url(#arrow-{key})"/>')
         parts.append(f'<text x="{mx:.0f}" y="{my:.0f}" class="edge-label">'
                      f'{e(via)}</text>')
     for table_id, term_id in table_term.items():
@@ -108,6 +110,8 @@ def graph_svg(terms, tables, table_term, edges) -> str:
                          f'<text x="{x:.0f}" y="{y + 4:.0f}" class="table-label">'
                          f'{e(name)}</text>')
     for term in terms:
+        if term["id"] not in pos:
+            continue
         x, y = pos[term["id"]]
         parts.append(f'<ellipse cx="{x:.0f}" cy="{y:.0f}" rx="58" ry="24" '
                      'class="term-node"/>'
@@ -132,7 +136,7 @@ def _fmt(value: Any) -> str:
     return "" if value is None else str(value)
 
 
-def render(data: dict[str, Any]) -> str:
+def render_panel(data: dict[str, Any], key: str, prefix: str) -> str:
     document = data["document"]
     tables, columns, column_table, attr_term = index(document)
     terms = document["semantic_layer"]["terms"]
@@ -167,8 +171,8 @@ def render(data: dict[str, Any]) -> str:
             + f"</p><ul>{attrs}</ul></article>")
 
     relations = "".join(
-        f"<li><b>{e(term_by_id[s]['name'])}</b> ─ <code>{e(via)}</code> → "
-        f"<b>{e(term_by_id[d]['name'])}</b></li>" for s, d, via in edges)
+        f"<li><b>{e(term_by_id[a]['name'])}</b> ─ <code>{e(via)}</code> → "
+        f"<b>{e(term_by_id[b]['name'])}</b></li>" for a, b, via in edges)
 
     paths = []
     for p in data.get("join_paths", []):
@@ -197,8 +201,9 @@ def render(data: dict[str, Any]) -> str:
             f'<p>{e(r.get("description") or "")}</p>'
             f'<pre><code>{e(r["sql"])}</code></pre>{result}</article>')
 
-    downloads = "".join(f'<li><a href="{e(f)}" download>{e(f)}</a> — {e(d)}</li>'
-                        for f, d in DOWNLOADS)
+    downloads = "".join(
+        f'<li><a href="{e(prefix + f)}" download>{e(f)}</a> — {e(d)}</li>'
+        for f, d in DOWNLOADS)
 
     n_tables, n_cols = len(tables), len(columns)
     n_attrs = sum(len(t.get("columns_attributes") or []) for t in terms)
@@ -207,15 +212,12 @@ def render(data: dict[str, Any]) -> str:
              ("SQL attributes", len(data.get("sql_results", [])))]
     stats_html = "".join(f'<div class="stat"><span>{v}</span>{e(k)}</div>'
                          for k, v in stats)
-    mode = ("hand-authored semantic layer (no LLM)" if data["mode"] == "deterministic"
-            else "LLM semantic compilation")
-
-    return TEMPLATE.format(
+    return PANEL.format(
+        intro=MODE_INTRO[data["mode"]],
         version=e(str(data.get("auto_ontology_version", "?"))),
         generated=e(data.get("generated_at", "")),
-        mode=e(mode),
         stats=stats_html,
-        graph=graph_svg(terms, tables, table_term, edges),
+        graph=graph_svg(terms, tables, table_term, edges, key),
         cards="".join(cards),
         relations=relations or "<li>none</li>",
         paths="".join(paths) or "<li>none</li>",
@@ -292,6 +294,14 @@ th {{ color: var(--muted); font-weight: 600; }}
 .chain {{ margin: 4px 0 2px; }}
 .list li {{ margin-bottom: 10px; }}
 .error {{ color: #c0392b; }}
+.tabs {{ display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin: 28px 0 20px;
+  overflow-x: auto; }}
+.tabs button {{ font: inherit; font-weight: 600; color: var(--muted); background: none; border: 0;
+  border-bottom: 3px solid transparent; padding: 10px 14px; cursor: pointer; white-space: nowrap; }}
+.tabs button:hover {{ color: var(--text); }}
+.tabs button[aria-selected="true"] {{ color: var(--accent); border-bottom-color: var(--accent); }}
+.tabs button:focus-visible {{ outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 4px; }}
+.empty {{ max-width: 70ch; }}
 footer {{ margin-top: 56px; color: var(--muted); font-size: .85rem; }}
 </style>
 </head>
@@ -300,9 +310,43 @@ footer {{ margin-top: 56px; color: var(--muted); font-size: .85rem; }}
 <h1>Hello, Auto Ontology</h1>
 <p class="lead">A hello world for <a href="https://github.com/NVIDIA/auto-ontology">NVIDIA Auto Ontology</a>.
 On every push, GitHub Actions starts Postgres + pgvector, creates a tiny <em>Hello Shop</em> SQLite database,
-lets Auto Ontology ingest its catalog, writes a semantic layer through Auto Ontology's own data-access layer,
-exports it as <a href="https://ossie.apache.org/">Apache Ossie</a>, and publishes this page to GitHub Pages.</p>
-<p class="meta">Auto Ontology {version} · mode: {mode} · built {generated}</p>
+lets Auto Ontology build an ontology for it, exports it as <a href="https://ossie.apache.org/">Apache Ossie</a>,
+and publishes this page to GitHub Pages. Same database, two ways to build the semantic layer:</p>
+
+<div class="tabs" role="tablist" aria-label="How the ontology was built">{tabs}</div>
+{panels}
+
+<footer>Not affiliated with NVIDIA. Auto Ontology is Apache-2.0 licensed by NVIDIA Corporation.</footer>
+</main>
+<script>
+(function () {{
+  var tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
+  function show(id, focus) {{
+    tabs.forEach(function (t) {{
+      var on = t.getAttribute('aria-controls') === id;
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+      t.tabIndex = on ? 0 : -1;
+      document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
+      if (on && focus) t.focus();
+    }});
+    try {{ history.replaceState(null, '', '#' + id); }} catch (e) {{}}
+  }}
+  tabs.forEach(function (t, i) {{
+    t.addEventListener('click', function () {{ show(t.getAttribute('aria-controls')); }});
+    t.addEventListener('keydown', function (ev) {{
+      var d = ev.key === 'ArrowRight' ? 1 : ev.key === 'ArrowLeft' ? -1 : 0;
+      if (d) show(tabs[(i + d + tabs.length) % tabs.length].getAttribute('aria-controls'), true);
+    }});
+  }});
+  var start = location.hash.slice(1);
+  if (tabs.some(function (t) {{ return t.getAttribute('aria-controls') === start; }})) show(start);
+}})();
+</script>
+</body>
+</html>
+"""
+
+PANEL = """<p class="meta">{intro}<br>Auto Ontology {version} · built {generated}</p>
 
 <div class="stats">{stats}</div>
 
@@ -330,27 +374,66 @@ Each query below was run against the source database during the build.</p>
 
 <h2>Downloads</h2>
 <ul class="list">{downloads}</ul>
+"""
 
-<footer>Not affiliated with NVIDIA. Auto Ontology is Apache-2.0 licensed by NVIDIA Corporation.</footer>
-</main>
-</body>
-</html>
+MODE_INTRO = {
+    "deterministic": "Auto Ontology ingested the catalog; the terms, attributes, relationships and "
+                     "metrics were written by hand through its data-access layer. No LLM, no API key.",
+    "compile": "Auto Ontology's semantic compilation generated this layer itself with NVIDIA-hosted "
+               "models: term names, descriptions, relationships and suggested SQL.",
+}
+
+# (key, tab label, build sub-directory)
+MODES = (
+    ("hand", "Hand-authored", "deterministic"),
+    ("llm", "LLM-compiled", "compile"),
+)
+
+NOT_BUILT = """<div class="card empty">
+<h3>Not built in this run</h3>
+<p>This tab shows the ontology Auto Ontology generates on its own with an LLM
+(<code>python -m auto_ontology.semantic</code>): it profiles every table, names the terms, writes
+descriptions, links foreign keys and suggests SQL attributes.</p>
+<p>To turn it on, add a repository secret <code>NVIDIA_API_KEY</code> with an <code>nvapi-...</code> key
+from <a href="https://build.nvidia.com">build.nvidia.com</a>
+(<b>Settings → Secrets and variables → Actions</b>) and re-run the workflow.</p>
+{detail}
+</div>
 """
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--build", type=Path, default=Path("build"))
+    parser.add_argument("--build", type=Path, default=Path("build"),
+                        help="holds one sub-directory per mode: deterministic/, compile/")
     parser.add_argument("--site", type=Path, default=Path("site"))
     args = parser.parse_args()
-
-    data = json.loads((args.build / "ontology.json").read_text())
     args.site.mkdir(parents=True, exist_ok=True)
-    (args.site / "index.html").write_text(render(data))
-    for name, _ in DOWNLOADS:
-        src = args.build / name
-        if src.exists():
-            shutil.copy2(src, args.site / name)
+
+    tabs, panels = [], []
+    for i, (key, label, subdir) in enumerate(MODES):
+        build = args.build / subdir
+        data_file = build / "ontology.json"
+        if data_file.exists():
+            body = render_panel(json.loads(data_file.read_text()), key, f"{subdir}/")
+            (args.site / subdir).mkdir(exist_ok=True)
+            for name, _ in DOWNLOADS:
+                if (build / name).exists():
+                    shutil.copy2(build / name, args.site / subdir / name)
+        else:
+            note = build / "NOT_BUILT.txt"
+            detail = (f"<p class='meta'>{e(note.read_text().strip())}</p>"
+                      if note.exists() else "")
+            body = NOT_BUILT.format(detail=detail)
+        selected = "true" if i == 0 else "false"
+        tabs.append(f'<button role="tab" id="tab-{key}" aria-controls="{key}" '
+                    f'aria-selected="{selected}" tabindex="{0 if i == 0 else -1}">'
+                    f"{e(label)}</button>")
+        panels.append(f'<section role="tabpanel" id="{key}" aria-labelledby="tab-{key}"'
+                      f'{"" if i == 0 else " hidden"}>{body}</section>')
+
+    page = TEMPLATE.format(tabs="".join(tabs), panels="\n".join(panels))
+    (args.site / "index.html").write_text(page)
     (args.site / ".nojekyll").write_text("")
     print(f"site written to {args.site.resolve()}")
 

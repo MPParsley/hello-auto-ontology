@@ -4,12 +4,6 @@ on:
   push:
   pull_request:
   workflow_dispatch:
-    inputs:
-      mode:
-        description: "deterministic (no LLM) or compile (needs the NVIDIA_API_KEY secret)"
-        type: choice
-        options: [deterministic, compile]
-        default: deterministic
 
 permissions:
   contents: read
@@ -46,7 +40,6 @@ jobs:
       POSTGRES_USER: auto_ontology
       POSTGRES_PASSWORD: auto_ontology
       POSTGRES_DATABASE: auto_ontology
-      MODE: ${{ inputs.mode || 'deterministic' }}
 
     steps:
       - name: Checkout demo
@@ -73,16 +66,31 @@ jobs:
         working-directory: auto-ontology
         run: uv run --no-sync alembic upgrade head
 
-      - name: Build the ontology
+      - name: Build the hand-authored ontology (no LLM)
+        run: |
+          uv run --project auto-ontology --no-sync \
+            python demo/build_ontology.py --mode deterministic --out build/deterministic
+
+      # Second tab. Runs only when the NVIDIA_API_KEY secret is set; a failure
+      # here leaves a note on the tab instead of blocking the deploy.
+      - name: Build the LLM-compiled ontology
         env:
           DEFAULT_MODELS_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
         run: |
-          if [ "$MODE" = "compile" ] && [ -z "$DEFAULT_MODELS_API_KEY" ]; then
-            echo "::error::mode=compile needs the NVIDIA_API_KEY repository secret"
-            exit 1
+          mkdir -p build/compile
+          if [ -z "$DEFAULT_MODELS_API_KEY" ]; then
+            echo "No NVIDIA_API_KEY secret configured, so this run skipped the LLM build." \
+              > build/compile/NOT_BUILT.txt
+            echo "::notice::NVIDIA_API_KEY secret not set; skipping the LLM-compiled tab"
+            exit 0
           fi
-          uv run --project auto-ontology --no-sync \
-            python demo/build_ontology.py --mode "$MODE" --out build
+          if ! uv run --project auto-ontology --no-sync \
+               python demo/build_ontology.py --mode compile --out build/compile; then
+            rm -f build/compile/ontology.json
+            echo "The LLM compilation failed in run #${GITHUB_RUN_NUMBER}; see the workflow log." \
+              > build/compile/NOT_BUILT.txt
+            echo "::warning::LLM compilation failed; publishing the hand-authored tab only"
+          fi
 
       - name: Render the site
         run: python3 demo/render_site.py --build build --site site
@@ -93,7 +101,7 @@ jobs:
             echo "## Hello Auto Ontology"
             echo
             echo '```yaml'
-            head -n 60 build/hello_shop.ossie.yaml
+            head -n 60 build/deterministic/hello_shop.ossie.yaml
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
